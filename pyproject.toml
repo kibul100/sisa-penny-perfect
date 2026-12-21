@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sisa"
+version = "1.0.0"
+description = "Penny-perfect money parsing and bill splitting"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+sisa = "sisa.cli:main"
+
+[tool.setuptools]
+packages = ["sisa"]
