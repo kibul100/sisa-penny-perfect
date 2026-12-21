@@ -1,0 +1,10 @@
+{
+    "currency": "JPY",
+    "participants": ["Ana", "Ben"],
+    "items": [
+        {"name": "Ramen", "price": "¥1200", "assignees": ["Ana"]},
+        {"name": "Sushi set", "price": "¥2400", "assignees": ["Ana", "Ben"]}
+    ],
+    "tax_rate": "10%",
+    "tip": {"amount": "¥300"}
+}
