@@ -64,9 +64,54 @@ python3 -m unittest discover -s tests -v</pre>
       <span><code>1.200</code> USD raises instead of guessing between
       1.20 and 1200 — a 1000× difference.</span></div>
     <div class="card"><b>Hostile-input tested</b>
-      <span>55 tests: property sweeps, refund lines, rounding ties,
+      <span>71 tests: property sweeps, refund lines, rounding ties,
       and a 5,000-string parser fuzz.</span></div>
   </div>
+
+  <h2>Try the two ideas</h2>
+  <p>Small in-page illustrations of the library's rules (the library
+  itself is Python; run the commands above for the real thing).</p>
+  <div class="grid">
+    <div class="card"><b>Ambiguity explorer</b>
+      <span>Type an amount with one separator and three trailing
+      digits, e.g. <code>1.200</code> or <code>0.200</code>.</span>
+      <p><input id="amb" value="1.200" size="12"
+         style="background:#0b0f14;color:#e6edf3;border:1px solid #21262d;border-radius:6px;padding:6px 8px">
+      <button id="ambBtn">Check</button></p>
+      <span id="ambOut"></span></div>
+    <div class="card"><b>Penny-perfect split</b>
+      <span>Split a total in minor units equally; leftover units go
+      to the first people, never vanish.</span>
+      <p><input id="tot" value="10000" size="8" inputmode="numeric"
+         style="background:#0b0f14;color:#e6edf3;border:1px solid #21262d;border-radius:6px;padding:6px 8px">
+      minor units among
+      <input id="ppl" value="3" size="3" inputmode="numeric"
+         style="background:#0b0f14;color:#e6edf3;border:1px solid #21262d;border-radius:6px;padding:6px 8px">
+      people <button id="splitBtn">Split</button></p>
+      <span id="splitOut"></span></div>
+  </div>
+  <p>Source: <a href="https://github.com/kibul100/sisa-penny-perfect"
+     style="color:#79b8ff">github.com/kibul100/sisa-penny-perfect</a></p>
+  <script>
+  document.getElementById('ambBtn').onclick = function () {
+    var v = document.getElementById('amb').value.trim();
+    var m = v.match(/^(\d+)[.,](\d{3})$/);
+    var out = document.getElementById('ambOut');
+    if (!m) { out.textContent = 'Not the ambiguous shape: one separator, exactly three trailing digits.'; return; }
+    var dec = m[1] + '.' + m[2], grp = String(parseInt(m[1] + m[2], 10));
+    out.textContent = 'Two valid readings: ' + dec + ' (decimal) or ' + grp +
+      ' (grouped). Sisa refuses and asks for decimal_separator=.';
+  };
+  document.getElementById('splitBtn').onclick = function () {
+    var total = parseInt(document.getElementById('tot').value, 10);
+    var n = parseInt(document.getElementById('ppl').value, 10);
+    var out = document.getElementById('splitOut');
+    if (!(total >= 0) || !(n >= 1) || n > 1000) { out.textContent = 'Enter a non-negative total and 1-1000 people.'; return; }
+    var base = Math.floor(total / n), left = total - base * n, shares = [];
+    for (var i = 0; i < n; i++) shares.push(base + (i < left ? 1 : 0));
+    out.textContent = shares.join(' + ') + ' = ' + total + ' exactly.';
+  };
+  </script>
 
   <footer>Built during the Code Olympics Winter Championship 2026
   window (18–21 Dec 2026). AI tools were used and are disclosed in the
