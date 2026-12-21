@@ -59,7 +59,9 @@ def _read_bill(path: str) -> dict:
         raise SisaError("bill document is larger than 5 MB")
     try:
         bill = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
+        # JSONDecodeError, plus Python's int digit limit on hostile
+        # documents like {"price": 111...1} with 5,000 digits.
         raise SisaError(f"bill is not valid JSON: {exc}") from None
     if not isinstance(bill, dict):
         raise SisaError("bill document must be a JSON object")

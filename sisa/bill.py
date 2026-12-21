@@ -36,7 +36,9 @@ MAX_PARTICIPANTS = 10_000
 MAX_ITEMS = 10_000
 MAX_QTY = 1_000_000
 
-_RATE_RE = re.compile(r"^(\d+(?:\.\d+)?)%$")
+_RATE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)%$")
+MAX_RATE_PERCENT = 1000  # 1000% tax/tip/discount is already absurd
+MAX_RATE_CHARS = 32
 
 
 def round_fraction(value: Fraction, mode: str = "half_even") -> int:
@@ -48,6 +50,11 @@ def round_fraction(value: Fraction, mode: str = "half_even") -> int:
     """
     if mode not in ROUNDING_MODES:
         raise BillError(f"rounding must be one of {ROUNDING_MODES}, got {mode!r}")
+    if isinstance(value, bool) or not isinstance(value, (Fraction, int)):
+        raise BillError(
+            f"value must be an exact Fraction or int, got {type(value).__name__}"
+        )
+    value = Fraction(value)
     floor = value.numerator // value.denominator
     frac = value - floor
     if frac == 0 or mode == "floor":
@@ -79,17 +86,23 @@ def _require_keys(obj: Any, allowed: set[str], where: str) -> dict:
 
 def _parse_rate(value: Any, where: str) -> Fraction:
     """``"8.875%"`` -> Fraction(8875, 100000).  Strings only, exact."""
-    if not isinstance(value, str) or not _RATE_RE.match(value.strip()):
+    if not isinstance(value, str) or len(value.strip()) > MAX_RATE_CHARS \
+            or not _RATE_RE.match(value.strip()):
         raise BillError(f"{where} must be a percentage string like \"8.875%\"")
     digits = value.strip()[:-1]
     whole, _, frac = digits.partition(".")
     numerator = int(whole + frac)
-    return Fraction(numerator, 100 * 10 ** len(frac))
+    rate = Fraction(numerator, 100 * 10 ** len(frac))
+    if rate * 100 > MAX_RATE_PERCENT:
+        raise BillError(f"{where} exceeds {MAX_RATE_PERCENT}%: {value!r}")
+    return rate
 
 
-def _layer_total(spec: Any, base: int, currency: str, rounding: str, where: str) -> int:
+def _layer_total(spec: Any, base: int, currency: str, rounding: str,
+                 where: str, allow_basis: bool = False) -> int:
     """Resolve a discount/tip spec ({amount} or {rate}) to minor units."""
-    spec = _require_keys(spec, {"amount", "rate", "basis"}, where)
+    allowed = {"amount", "rate", "basis"} if allow_basis else {"amount", "rate"}
+    spec = _require_keys(spec, allowed, where)
     if ("amount" in spec) == ("rate" in spec):
         raise BillError(f"{where} needs exactly one of 'amount' or 'rate'")
     if "amount" in spec:
@@ -142,8 +155,10 @@ def split_bill(bill: dict) -> dict:
     if len(participants) > MAX_PARTICIPANTS:
         raise BillError(f"at most {MAX_PARTICIPANTS} participants are supported")
     for name in participants:
-        if not isinstance(name, str) or not name.strip():
-            raise BillError("every participant must be a non-empty string name")
+        if not isinstance(name, str) or not name.strip() or name != name.strip():
+            raise BillError(
+                "every participant must be a name without surrounding whitespace"
+            )
     if len(set(participants)) != len(participants):
         raise BillError("participant names must be unique")
     index = {name: i for i, name in enumerate(participants)}
@@ -154,6 +169,8 @@ def split_bill(bill: dict) -> dict:
         raise BillError("bill.items must be a non-empty list")
     if len(items) > MAX_ITEMS:
         raise BillError(f"at most {MAX_ITEMS} items are supported")
+    if n * len(items) > 1_000_000:
+        raise BillError("bill is too large: participants x items exceeds 1,000,000")
 
     subtotal = [0] * n
     item_rows = []
@@ -172,7 +189,10 @@ def split_bill(bill: dict) -> dict:
         if "assignees" in item and "weights" in item:
             raise BillError(f"{where} takes either 'assignees' or 'weights', not both")
 
-        weights: list[Any] = [0] * n
+        # Sparse: allocate only across the people this item touches,
+        # so a 1,000-person bill with 1,000 solo items stays fast
+        # instead of sorting a full-length vector per item.
+        touched: list[tuple[int, Any]] = []
         if "weights" in item:
             spec = item["weights"]
             if not isinstance(spec, dict) or not spec:
@@ -180,24 +200,28 @@ def split_bill(bill: dict) -> dict:
             for person, weight in spec.items():
                 if person not in index:
                     raise BillError(f"{where}.weights names unknown participant {person!r}")
-                weights[index[person]] = weight
+                touched.append((index[person], weight))
         else:
             assignees = item.get("assignees", participants)
             if not isinstance(assignees, list) or not assignees:
                 raise BillError(f"{where}.assignees must be a non-empty list")
+            if any(not isinstance(person, str) for person in assignees):
+                raise BillError(f"{where}.assignees must be participant names")
             if len(set(assignees)) != len(assignees):
                 raise BillError(f"{where}.assignees contains duplicates")
             for person in assignees:
                 if person not in index:
                     raise BillError(f"{where}.assignees names unknown participant {person!r}")
-                weights[index[person]] = 1
+                touched.append((index[person], 1))
 
         line_total = price * qty
         try:
-            shares = allocate(line_total, weights)
+            sparse_shares = allocate(line_total, [w for _, w in touched])
         except SisaError as exc:
             raise BillError(f"{where}: {exc}") from None
-        for i, share in enumerate(shares):
+        shares = [0] * n
+        for (i, _), share in zip(touched, sparse_shares):
+            shares[i] = share
             subtotal[i] += share
         item_rows.append(
             {"name": name, "qty": qty, "line_total": line_total, "shares": shares}
@@ -231,18 +255,31 @@ def split_bill(bill: dict) -> dict:
     tip_total = 0
     if "tip" in bill:
         spec = bill["tip"]
-        basis = spec.get("basis", "pre_tax") if isinstance(spec, dict) else None
+        if not isinstance(spec, dict):
+            raise BillError("bill.tip must be an object")
+        basis = spec.get("basis", "pre_tax")
         if basis not in ("pre_tax", "post_tax"):
             raise BillError("bill.tip.basis must be 'pre_tax' or 'post_tax'")
         base = taxable_total if basis == "pre_tax" else taxable_total + tax_total
-        tip_total = _layer_total(spec, base, currency, rounding, "bill.tip")
+        tip_total = _layer_total(spec, base, currency, rounding, "bill.tip",
+                                 allow_basis=True)
         if tip_total < 0 and "amount" in spec:
             raise BillError("bill.tip amount must not be negative")
         # A rate tip on a negative base (net refund) is negative in
         # proportion: the tip is refunded with the meal.
     # Tip follows what each person actually consumed (post-discount),
-    # not the tax they happened to attract.
-    tip = allocate_signed(tip_total, taxable) if tip_total else [0] * n
+    # not the tax they happened to attract.  When the taxable layer
+    # nets to exactly zero (100% discount, or a refund cancelling a
+    # meal) a fixed tip still follows consumption -- the subtotal --
+    # instead of being split equally over people who ate nothing.
+    # Only a bill where nobody consumed anything splits equally.
+    positive = [max(amount, 0) for amount in subtotal]
+    if tip_total and taxable_total == 0 and sum(positive) > 0:
+        tip = allocate(tip_total, positive)
+    elif tip_total:
+        tip = allocate_signed(tip_total, taxable)
+    else:
+        tip = [0] * n
 
     people = []
     for i, name in enumerate(participants):

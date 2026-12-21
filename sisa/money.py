@@ -57,10 +57,20 @@ _SYMBOL_TO_CODE = {
 }
 
 _GROUPING_SPACES = {" ", "\u00a0", "\u202f", "'"}
+# The only whitespace the grammar recognises, everywhere.  Python's
+# default str.strip() also eats control characters (\x1c, \x85, ...),
+# which would make acceptance depend on where a character sits.
+_WS = " \t\n\r\u00a0\u202f"
 
 
 def minor_units(currency: str) -> int:
-    """Return the minor-unit exponent for *currency* or raise."""
+    """Return the minor-unit exponent for *currency* or raise.
+
+    Codes are case-insensitive on input (``"usd"`` is USD); the
+    canonical stored form is always upper-case.
+    """
+    if isinstance(currency, str):
+        currency = currency.upper()
     try:
         return CURRENCIES[currency][0]
     except (KeyError, TypeError):
@@ -82,6 +92,7 @@ class Money:
                 "floats are not exact and are refused"
             )
         minor_units(self.currency)  # validates the code
+        object.__setattr__(self, "currency", self.currency.upper())
 
     def _check_peer(self, other: object) -> "Money":
         if not isinstance(other, Money):
@@ -124,14 +135,29 @@ def format_money(money: Money) -> str:
     The output always re-parses to the same value with
     :func:`parse_money` (a property the test suite checks).
     """
+    if not isinstance(money, Money):
+        raise ParseError(f"format_money needs Money, got {type(money).__name__}")
     exponent, symbol = CURRENCIES[money.currency]
     if _SYMBOL_TO_CODE.get(symbol) != money.currency and not symbol.endswith(" "):
         symbol = f"{money.currency} "  # shared symbol ($, ¥): name the code
     sign = "-" if money.minor < 0 else ""
     whole, frac = divmod(abs(money.minor), 10**exponent)
+    plain = _digits(whole)
+    if len(plain) > MAX_INTEGER_DIGITS:
+        # Beyond the parser's input cap by design; still render the
+        # exact canonical form instead of crashing (or hitting
+        # Python's int-to-string digit limit on absurd values).
+        grouped = _grouped(plain)
+        if exponent:
+            return f"{sign}{symbol}{grouped}.{frac:0{exponent}d}"
+        return f"{sign}{symbol}{grouped}"
     # Candidates in order of prettiness; the first that re-parses to
-    # exactly this value wins (see AmbiguousAmountError).
-    candidates = (f"{whole:,}", f"{whole:04,}", str(whole))
+    # exactly this value wins (see AmbiguousAmountError).  The
+    # zero-padded candidate ("BHD 0001.234") exists because the plain
+    # form can be ambiguous and a grouped zero-pad ("BHD 0,001.234")
+    # reads as a different number to a human.
+    candidates = (_grouped(plain), plain.zfill(4), plain)
+    rendered = ""
     for grouped in dict.fromkeys(candidates):
         if exponent:
             rendered = f"{sign}{symbol}{grouped}.{frac:0{exponent}d}"
@@ -141,8 +167,34 @@ def format_money(money: Money) -> str:
             if parse_money(rendered, money.currency) == money:
                 return rendered
         except AmbiguousAmountError:
-            continue  # e.g. BHD 1.234 / ¥1,000: drop grouping, stay exact
+            continue  # e.g. BHD 1.234 / ¥1,000: stay exact, never guess
     return rendered  # pragma: no cover - ungrouped form always parses
+
+
+def _digits(value: int) -> str:
+    """Decimal digits of a non-negative int, any size.
+
+    Chunked conversion avoids Python's int-to-string digit limit, so
+    formatting a huge Money renders instead of raising ValueError.
+    """
+    if value < 10**18:
+        return str(value)
+    chunks = []
+    while value:
+        value, chunk = divmod(value, 10**18)
+        chunks.append(chunk)
+    head = str(chunks.pop())
+    return head + "".join(f"{chunk:018d}" for chunk in reversed(chunks))
+
+
+def _grouped(plain: str) -> str:
+    """Western thousands grouping of a digit string."""
+    groups = []
+    while len(plain) > 3:
+        groups.append(plain[-3:])
+        plain = plain[:-3]
+    groups.append(plain)
+    return ",".join(reversed(groups))
 
 
 def _valid_grouping(groups: list[str]) -> bool:
@@ -162,19 +214,33 @@ def _valid_grouping(groups: list[str]) -> bool:
 
 def _split_currency(text: str) -> tuple[str, str | None]:
     """Strip one currency code or symbol; return (rest, code-or-None)."""
-    stripped = text.strip(" \t\u00a0\u202f")
-    # Three-letter code at either end, separated from the digits.
-    prefix = re.match(r"^([A-Za-z]{3})[\s\u00a0\u202f]+(.+)$", stripped, re.DOTALL)
+    stripped = text.strip(_WS)
+    # Three-letter code at either end, separated from the digits...
+    prefix = re.match(r"^([A-Za-z]{3})[ \t\u00a0\u202f]+(.+)$", stripped, re.DOTALL)
     if prefix:
-        return prefix.group(2).strip(), prefix.group(1).upper()
-    suffix = re.match(r"^(.+)[\s\u00a0\u202f]+([A-Za-z]{3})$", stripped, re.DOTALL)
+        return prefix.group(2).strip(_WS), prefix.group(1).upper()
+    suffix = re.match(r"^(.+)[ \t\u00a0\u202f]+([A-Za-z]{3})$", stripped, re.DOTALL)
     if suffix:
-        return suffix.group(1).strip(), suffix.group(2).upper()
+        return suffix.group(1).strip(_WS), suffix.group(2).upper()
+    # ...or attached, but only when it is a code we actually know
+    # ("USD12.34", "12.34EUR"); an unknown attached code stays an
+    # error rather than being silently eaten.
+    attached = re.match(r"^([A-Za-z]{3})(?=[0-9+\-\u2212])", stripped)
+    if attached and attached.group(1).upper() in CURRENCIES:
+        return stripped[3:].strip(_WS), attached.group(1).upper()
+    attached = re.search(r"(?<=[0-9])([A-Za-z]{3})$", stripped)
+    if attached and attached.group(1).upper() in CURRENCIES:
+        return stripped[:-3].strip(_WS), attached.group(1).upper()
     for symbol in sorted(_SYMBOL_TO_CODE, key=len, reverse=True):
         if stripped.startswith(symbol):
-            return stripped[len(symbol):].strip(), _SYMBOL_TO_CODE[symbol]
+            return stripped[len(symbol):].strip(_WS), _SYMBOL_TO_CODE[symbol]
         if stripped.endswith(symbol):
-            return stripped[: -len(symbol)].strip(), _SYMBOL_TO_CODE[symbol]
+            return stripped[: -len(symbol)].strip(_WS), _SYMBOL_TO_CODE[symbol]
+    # "Rp" is written in every case in the wild; accept them all.
+    if stripped[:2].lower() == "rp" and len(stripped) > 2:
+        return stripped[2:].strip(_WS), "IDR"
+    if stripped[-2:].lower() == "rp" and len(stripped) > 2:
+        return stripped[:-2].strip(_WS), "IDR"
     return stripped, None
 
 
@@ -198,8 +264,9 @@ def parse_money(
         raise ParseError("decimal_separator must be '.' or ','")
     if currency is not None:
         minor_units(currency)
+        currency = currency.upper()
 
-    body = text.strip(" \t\n\r\u00a0\u202f")
+    body = text.strip(_WS)
     if not body:
         raise ParseError("amount is empty")
 
@@ -208,14 +275,16 @@ def parse_money(
         if not (body.startswith("(") and body.endswith(")") and len(body) > 2):
             raise ParseError(f"unbalanced parentheses in amount: {text!r}")
         negative = True
-        body = body[1:-1].strip()
+        body = body[1:-1].strip(_WS)
 
-    # One optional sign, before the currency token...
+    # One optional sign, before the currency token.  Parentheses are
+    # already a sign, so a second one inside them is refused rather
+    # than silently agreeing with itself.
     if body and body[0] in "+-−":
-        negative = negative or body[0] in "-−"
-        if body[0] == "+" and negative:
+        if negative:
             raise ParseError(f"conflicting signs in amount: {text!r}")
-        body = body[1:].strip()
+        negative = body[0] in "-−"
+        body = body[1:].strip(_WS)
         if body and body[0] in "+-−":
             raise ParseError(f"multiple signs in amount: {text!r}")
 
@@ -231,12 +300,12 @@ def parse_money(
         currency = "USD"
     exponent = minor_units(currency)
 
-    # ...or after it ("$-5.00"), but not both.
+    # ...or after it ("$-5.00", "$+5.00"), but not both.
     if body and body[0] in "+-−":
-        if negative or body[0] == "+":
+        if negative:
             raise ParseError(f"multiple signs in amount: {text!r}")
-        negative = True
-        body = body[1:].strip()
+        negative = body[0] in "-−"
+        body = body[1:].strip(_WS)
 
     if not body:
         raise ParseError(f"amount has no digits: {text!r}")
@@ -317,8 +386,7 @@ def _separators(
         head_digits = "".join(ch for ch in head if ch.isdigit())
         if not tail.isdigit() or not tail:
             raise ParseError(f"digits must follow the separator: {original!r}")
-        if (len(tail) == 3 and 1 <= len(head_digits) <= 3
-                and not head_digits.startswith("0") and space_sep is None):
+        if len(tail) == 3 and 1 <= len(head_digits) <= 3 and space_sep is None:
             # "1.234": grouping (1234) or decimal (1.234)?  Only refuse
             # when both readings are valid for this currency.
             decimal_valid = exponent >= 3 or not tail[exponent:].strip("0")

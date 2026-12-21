@@ -18,6 +18,7 @@ Invariants (all covered by tests, including seeded property tests):
 
 from __future__ import annotations
 
+import itertools
 import re
 from decimal import Decimal
 from fractions import Fraction
@@ -29,26 +30,39 @@ from .money import Money
 Weight = Union[int, str, Decimal, Fraction]
 
 MAX_WEIGHTS = 100_000
-_WEIGHT_STR_RE = re.compile(r"^\+?\d+(?:\.\d+)?$")
+# Magnitude caps: exact arithmetic on a million-digit weight is a
+# denial of service, not precision.  10**30 of headroom is beyond
+# any real bill; beyond it we refuse loudly like everything else.
+MAX_WEIGHT_DIGITS = 40
+_WEIGHT_STR_RE = re.compile(r"^\+?[0-9]+(?:\.[0-9]+)?$")
 
 
 def _to_fraction(weight: object, index: int) -> Fraction:
     if isinstance(weight, bool):
         raise AllocationError(f"weight {index} is a bool, not a number")
     if isinstance(weight, int):
+        if weight.bit_length() > 128:
+            raise AllocationError(f"weight {index} is absurdly large")
         value = Fraction(weight)
     elif isinstance(weight, Fraction):
+        if (weight.numerator.bit_length() > 128
+                or weight.denominator.bit_length() > 128):
+            raise AllocationError(f"weight {index} is absurdly large")
         value = weight
     elif isinstance(weight, Decimal):
         if not weight.is_finite():
             raise AllocationError(f"weight {index} is not finite: {weight}")
+        digits = weight.as_tuple()
+        if len(digits.digits) > MAX_WEIGHT_DIGITS or abs(digits.exponent) > 30:
+            raise AllocationError(f"weight {index} is absurdly large: {weight}")
         value = Fraction(weight)
     elif isinstance(weight, str):
-        if not _WEIGHT_STR_RE.match(weight.strip()):
+        text = weight.strip()
+        if len(text) > MAX_WEIGHT_DIGITS or not _WEIGHT_STR_RE.match(text):
             raise AllocationError(
                 f"weight {index} is not a plain non-negative decimal: {weight!r}"
             )
-        value = Fraction(Decimal(weight.strip()))
+        value = Fraction(Decimal(text))
     elif isinstance(weight, float):
         raise AllocationError(
             f"weight {index} is a float; floats are not exact, "
@@ -74,9 +88,12 @@ def allocate(total: int, weights: Sequence[Weight]) -> list[int]:
         raise AllocationError(
             f"total must be an int count of minor units, got {type(total).__name__}"
         )
-    if isinstance(weights, (str, bytes)) or not isinstance(weights, Iterable):
+    if isinstance(weights, (str, bytes, bytearray, dict, set, frozenset)) \
+            or not isinstance(weights, Iterable):
         raise AllocationError("weights must be a sequence of numbers")
-    weight_list = list(weights)
+    # Consume at most MAX_WEIGHTS + 1 items: an endless generator is
+    # refused, not drained forever.
+    weight_list = list(itertools.islice(weights, MAX_WEIGHTS + 1))
     if not weight_list:
         raise AllocationError("at least one weight is required")
     if len(weight_list) > MAX_WEIGHTS:
@@ -122,9 +139,18 @@ def allocate_signed(total: int, signed_weights: Sequence[int]) -> list[int]:
     shares still sum to *total*.  If the weights sum to zero there is
     no proportion to follow, so the total is split equally.
     """
-    weights = list(signed_weights)
+    if isinstance(total, bool) or not isinstance(total, int):
+        raise AllocationError(
+            f"total must be an int count of minor units, got {type(total).__name__}"
+        )
+    if isinstance(signed_weights, (str, bytes, dict, set)) \
+            or not isinstance(signed_weights, Iterable):
+        raise AllocationError("signed weights must be a sequence of ints")
+    weights = list(itertools.islice(signed_weights, MAX_WEIGHTS + 1))
     if not weights:
         raise AllocationError("at least one weight is required")
+    if len(weights) > MAX_WEIGHTS:
+        raise AllocationError(f"at most {MAX_WEIGHTS} weights are supported")
     if any(isinstance(w, bool) or not isinstance(w, int) for w in weights):
         raise AllocationError("signed weights must be ints")
     weight_sum = sum(weights)
