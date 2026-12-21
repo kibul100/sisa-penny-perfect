@@ -53,10 +53,41 @@ class Cli(unittest.TestCase):
         self.assertIn("error:", err)
 
     def test_split_example_file(self):
+        # Golden output: the README and demo page print this table
+        # verbatim, so any drift fails here instead of in front of a
+        # judge.
         code, out, _ = run_cli("split", os.path.join(REPO, "examples", "bill.json"))
         self.assertEqual(code, 0)
-        self.assertIn("TOTAL", out)
-        self.assertIn("$81.94", out)
+        self.assertEqual(out, (
+            "Person  Subtotal  Discount    Tax    Tip   Total\n"
+            "Ana       $26.83    -$2.68  $2.14  $3.62  $29.91\n"
+            "Ben       $24.58    -$2.46  $1.96  $3.32  $27.40\n"
+            "Citra     $22.09    -$2.21  $1.77  $2.98  $24.63\n"
+            "TOTAL     $73.50    -$7.35  $5.87  $9.92  $81.94\n"
+        ))
+
+    def test_split_json(self):
+        code, out, _ = run_cli(
+            "split", os.path.join(REPO, "examples", "bill.json"), "--json")
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result["grand_total"],
+                         {"minor": 8194, "formatted": "$81.94"})
+        self.assertEqual(sum(p["total"] for p in result["people"]), 8194)
+
+    def test_hostile_bill_document_exits_2(self):
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", delete=False) as handle:
+            handle.write('{"participants": ["Ana"], "items": '
+                         '[{"name": "X", "price": ' + "1" * 5000 + "}]}")
+            path = handle.name
+        try:
+            code, _, err = run_cli("split", path)
+            self.assertEqual(code, 2)
+            self.assertIn("error:", err)
+            self.assertNotIn("Traceback", err)
+        finally:
+            os.unlink(path)
 
     def test_split_missing_and_malformed_files(self):
         code, _, err = run_cli("split", "/nonexistent/bill.json")

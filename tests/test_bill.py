@@ -229,3 +229,53 @@ class RandomBills(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HardeningRegressions(unittest.TestCase):
+    """Schema/DoS cases found by adversarial fuzzing."""
+
+    def bill(self, **over):
+        base = {"participants": ["Ana", "Ben"],
+                "items": [{"name": "Pizza", "price": "10.00"}]}
+        base.update(over)
+        return base
+
+    def test_unhashable_assignees_are_bill_error_not_type_error(self):
+        bad = self.bill(items=[{"name": "X", "price": "1.00",
+                                "assignees": [["Ana"]]}])
+        with self.assertRaises(BillError):
+            split_bill(bad)
+
+    def test_absurd_rates_refused(self):
+        for rate in ("9" * 5000 + "%", "100000%", "1001%"):
+            with self.assertRaises(BillError, msg=rate[:20]):
+                split_bill(self.bill(tax_rate=rate))
+
+    def test_discount_basis_is_not_silently_ignored(self):
+        with self.assertRaises(BillError):
+            split_bill(self.bill(discount={"rate": "10%", "basis": "whenever"}))
+
+    def test_fixed_tip_follows_consumption_when_taxable_nets_zero(self):
+        # 100% discount: Ben ate nothing, so Ben tips nothing.
+        result = split_bill({
+            "participants": ["Ana", "Ben"],
+            "items": [{"name": "Meal", "price": "10.00", "assignees": ["Ana"]}],
+            "discount": {"rate": "100%"},
+            "tip": {"amount": "3.00"},
+        })
+        self.assertEqual([p["tip"] for p in result["people"]], [300, 0])
+        # Refund cancelling a meal: tip follows the subtotal signs,
+        # and the person who consumed nothing stays out of it.
+        result = split_bill({
+            "participants": ["Ana", "Ben", "Citra"],
+            "items": [{"name": "Meal", "price": "10.00", "assignees": ["Ana"]},
+                      {"name": "Refund", "price": "-10.00", "assignees": ["Ben"]}],
+            "tip": {"amount": "3.00"},
+        })
+        tips = [p["tip"] for p in result["people"]]
+        self.assertEqual(sum(tips), 300)
+        self.assertEqual(tips[2], 0)
+
+    def test_round_fraction_rejects_float(self):
+        with self.assertRaises(BillError):
+            round_fraction(1.5)  # type: ignore[arg-type]

@@ -54,7 +54,7 @@ class AcceptedFormats(unittest.TestCase):
         self.check("¥1,234", 1234, "JPY")          # zero-decimal currency
         self.check("₩50000", 50000, "KRW")
         self.check("BHD 1.234", 1234, "BHD", decimal_separator=".")
-        self.check("0.001 BHD", 1, "BHD")  # leading zero: decimal only
+        self.check("0.001 BHD", 1, "BHD", decimal_separator=".")
         self.check("1.2300", 123)                  # exact trailing zeros
         self.check("¥100.0", 100, "JPY")
 
@@ -76,7 +76,11 @@ class Refusals(unittest.TestCase):
             parse_money(text, **kw)
 
     def test_ambiguous_amounts_refused(self):
-        for text in ("1.200", "1,200", "12.340", "1.234 BHD"):
+        # Leading zeros do not disambiguate: "0.200" is 0.20 or a
+        # grouped 200, and grouping with a leading zero is accepted
+        # elsewhere ("0,200.00"), so it is refused like "1.200".
+        for text in ("1.200", "1,200", "12.340", "1.234 BHD",
+                     "0.200", "01.200", "0.001 BHD", "¥01,000"):
             with self.assertRaises(AmbiguousAmountError, msg=text):
                 parse_money(text)
         with self.assertRaises(AmbiguousAmountError):
@@ -100,13 +104,13 @@ class Refusals(unittest.TestCase):
     def test_excess_precision_refused_not_rounded(self):
         self.refuse("1.2345")            # would need rounding to cents
         self.refuse("¥100.5")            # half a yen does not exist
-        self.refuse("0.001", currency="USD")
+        self.refuse("0.0001", currency="USD")  # 4 places: no grouping reading
 
     def test_currency_mismatch_and_unknown(self):
         self.refuse("€12.34", currency="USD")
         self.refuse("12.34 XXX")
         self.refuse("12.34", currency="XXX")
-        self.refuse("12.34", currency="usd")  # codes are upper-case ISO
+        self.refuse("12.34", currency="US")    # not a three-letter code
 
     def test_hostile_types_and_sizes(self):
         for bad in (None, 12.34, 1234, True, ["1.00"], b"1.00"):
@@ -170,3 +174,43 @@ class HostileFuzz(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HardeningRegressions(unittest.TestCase):
+    """Cases found by adversarial fuzzing after the first submission."""
+
+    def test_attached_and_lowercase_currency_tokens(self):
+        self.assertEqual(parse_money("USD12.34"), Money(1234, "USD"))
+        self.assertEqual(parse_money("12.34eur"), Money(1234, "EUR"))
+        self.assertEqual(parse_money("rp1.234,56"), Money(123456, "IDR"))
+        self.assertEqual(parse_money("12.34", currency="usd"), Money(1234, "USD"))
+        self.assertEqual(Money(100, "eur").currency, "EUR")
+        with self.assertRaises(ParseError):
+            parse_money("XYZ12.34")  # unknown attached code is not eaten
+
+    def test_sign_consistency(self):
+        self.assertEqual(parse_money("$+12.34"), Money(1234, "USD"))
+        self.assertEqual(parse_money("USD +12.34"), Money(1234, "USD"))
+        for text in ("(-12.34)", "(-$12.34)", "(+12.34)"):
+            with self.assertRaises(ParseError, msg=text):
+                parse_money(text)
+
+    def test_whitespace_is_one_grammar_everywhere(self):
+        for text in ("\u200312.34", "-\u200312.34", "$\u200312.34",
+                     "USD\u200312.34", "-\x1c12.34", "$\x8512.34"):
+            with self.assertRaises(ParseError, msg=repr(text)):
+                parse_money(text)
+
+    def test_bhd_format_never_misreads(self):
+        # Was "BHD 0,001.234" -- exact to re-parse, wrong to a human.
+        self.assertEqual(format_money(Money(1234, "BHD")), "BHD 0001.234")
+        self.assertEqual(format_money(Money(123456, "BHD")), "BHD 0123.456")
+        self.assertEqual(format_money(Money(-1234, "KWD")), "-KWD 0001.234")
+
+    def test_huge_money_formats_instead_of_crashing(self):
+        rendered = format_money(Money(10**102))
+        self.assertTrue(rendered.startswith("$10,000,"))
+        rendered = format_money(Money(10**5000))  # past int->str limit
+        self.assertEqual(rendered.count("0"), 5000)
+        with self.assertRaises(ParseError):
+            format_money("12.34")  # type: ignore[arg-type]

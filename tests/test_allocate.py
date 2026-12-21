@@ -105,3 +105,30 @@ class SignedAllocation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HardeningRegressions(unittest.TestCase):
+    """Magnitude/DoS cases found by adversarial fuzzing."""
+
+    def test_absurd_weights_refused_not_computed(self):
+        for weights in (["9" * 100_000, "1"], [Decimal("1e1000000"), 1],
+                        [10**100, 1], [Fraction(1, 10**100), 1],
+                        ["١٢", "1"]):  # non-ASCII digits in a weight
+            with self.assertRaises(AllocationError, msg=repr(weights)[:40]):
+                allocate(100, weights)
+
+    def test_containers_that_are_not_sequences_refused(self):
+        for weights in ({"1": 999, "2": 1}, {1, 2}, b"\x01\x02"):
+            with self.assertRaises(AllocationError, msg=repr(weights)):
+                allocate(100, weights)  # type: ignore[arg-type]
+
+    def test_endless_generator_refused_not_drained(self):
+        import itertools
+        with self.assertRaises(AllocationError):
+            allocate(100, itertools.repeat(1))
+
+    def test_signed_validation(self):
+        for total, weights in ((100.0, [1, 1]), (True, [1, 1]),
+                               (100, None), (100, [1, True])):
+            with self.assertRaises(AllocationError, msg=repr((total, weights))):
+                allocate_signed(total, weights)  # type: ignore[arg-type]
