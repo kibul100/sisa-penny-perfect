@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sisa — penny-perfect bill splitting</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif;
+         background: #0b0f14; color: #e6edf3; line-height: 1.6; }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 20px 72px; }
+  h1 { font-size: 2.6rem; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .tag { color: #8b98a5; margin: 0 0 28px; font-size: 1.05rem; }
+  .badge { display: inline-block; border: 1px solid #2f81f7; color: #79b8ff;
+           border-radius: 999px; padding: 2px 12px; font-size: .8rem;
+           margin-bottom: 18px; }
+  pre { background: #11161d; border: 1px solid #21262d; border-radius: 10px;
+        padding: 16px 18px; overflow-x: auto; font-size: .92rem; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  h2 { margin-top: 36px; font-size: 1.25rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+          gap: 14px; }
+  .card { background: #11161d; border: 1px solid #21262d; border-radius: 10px;
+          padding: 14px 16px; }
+  .card b { display: block; margin-bottom: 4px; }
+  .card span { color: #8b98a5; font-size: .92rem; }
+  footer { color: #8b98a5; font-size: .88rem; margin-top: 44px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="badge">Code Olympics Winter 2026 · Precision</span>
+  <h1>Sisa</h1>
+  <p class="tag"><em>Sisa</em> is Indonesian for “the remainder” — the few
+  minor units naive rounding loses when a bill is split. Sisa accounts
+  for them exactly: every allocation, and every layer of a bill, sums
+  to the total to the minor unit. Ambiguous amounts are refused, not
+  guessed. Floats are refused everywhere.</p>
+
+  <h2>The worked example</h2>
+  <p>Three people, a shared platter, a loyalty credit, 10% discount,
+  8.875% tax, 15% pre-tax tip — real output of
+  <code>python3 -m sisa split examples/bill.json</code>:</p>
+  <pre>Person  Subtotal  Discount    Tax    Tip   Total
+Ana       $26.83    -$2.68  $2.14  $3.62  $29.91
+Ben       $24.58    -$2.46  $1.96  $3.32  $27.40
+Citra     $22.09    -$2.21  $1.77  $2.98  $24.63
+TOTAL     $73.50    -$7.35  $5.87  $9.92  $81.94</pre>
+  <p>Every column adds up. That is the product.</p>
+
+  <h2>Try it</h2>
+  <pre>python3 -m sisa split examples/bill.json
+python3 -m sisa parse "€1.234,56"
+python3 -m sisa allocate '$100.00' 1 1 1
+python3 -m unittest discover -s tests -v</pre>
+  <p>Python 3.10+, standard library only, no installation.</p>
+
+  <div class="grid">
+    <div class="card"><b>Exact by construction</b>
+      <span>Largest-remainder allocation over rational quotas; each
+      share within one minor unit of its exact quota.</span></div>
+    <div class="card"><b>Ambiguity refused</b>
+      <span><code>1.200</code> USD raises instead of guessing between
+      1.20 and 1200 — a 1000× difference.</span></div>
+    <div class="card"><b>Hostile-input tested</b>
+      <span>55 tests: property sweeps, refund lines, rounding ties,
+      and a 5,000-string parser fuzz.</span></div>
+  </div>
+
+  <footer>Built during the Code Olympics Winter Championship 2026
+  window (18–21 Dec 2026). AI tools were used and are disclosed in the
+  README. MIT licence.</footer>
+</main>
+</body>
+</html>
