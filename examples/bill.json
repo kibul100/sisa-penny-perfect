@@ -1,0 +1,68 @@
+{
+    "currency": "USD",
+    "discount": {
+        "rate": "10%"
+    },
+    "items": [
+        {
+            "assignees": [
+                "Ana",
+                "Ben",
+                "Citra"
+            ],
+            "name": "Shared platter",
+            "price": "24.00"
+        },
+        {
+            "assignees": [
+                "Ana"
+            ],
+            "name": "Ana's ramen",
+            "price": "16.50"
+        },
+        {
+            "assignees": [
+                "Ben"
+            ],
+            "name": "Ben's burger",
+            "price": "14.25"
+        },
+        {
+            "assignees": [
+                "Citra"
+            ],
+            "name": "Citra's salad",
+            "price": "11.75"
+        },
+        {
+            "assignees": [
+                "Ana",
+                "Ben",
+                "Citra"
+            ],
+            "name": "Iced teas",
+            "price": "4.00",
+            "qty": 3
+        },
+        {
+            "assignees": [
+                "Ana",
+                "Ben",
+                "Citra"
+            ],
+            "name": "Loyalty credit",
+            "price": "-5.00"
+        }
+    ],
+    "participants": [
+        "Ana",
+        "Ben",
+        "Citra"
+    ],
+    "rounding": "half_even",
+    "tax_rate": "8.875%",
+    "tip": {
+        "basis": "pre_tax",
+        "rate": "15%"
+    }
+}
