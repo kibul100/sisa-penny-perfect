@@ -19,6 +19,29 @@ is to account for them exactly:
   totals — because accepting one imports exactly the rounding error
   this library exists to eliminate.
 
+## Why the naive version loses money
+
+Three ordinary approaches, three ordinary failures:
+
+- **Round each share independently** and the shares stop summing to
+  the bill: $100.00 / 3 rounds to $33.33 three times — $99.99, one
+  cent invented or owed by nobody. Sisa distributes the leftover
+  units by largest exact remainder, so the sum is exact by
+  construction, at every layer of the bill.
+- **Parse with a locale guess** and `1.200` becomes whichever reading
+  the guesser picked — 1.20 or 1200, a 1000× error that no later
+  arithmetic can detect. Sisa's grammar refuses any string with two
+  valid readings and names the parameter that resolves it.
+- **Accept floats "just at the edges"** and `0.1 + 0.2` error enters
+  before your exact core ever runs. Sisa refuses floats as prices,
+  weights, rates and totals, so there is no edge to leak through.
+
+Largest-remainder allocation itself is a known technique; the entry's
+claim is the combination, held to one standard everywhere: exact
+rational quotas, signed layers for refunds, an ambiguity-refusing
+multi-locale grammar, and float refusal at every door — each backed
+by named tests below.
+
 ## Run it (30 seconds, clean checkout)
 
 ```bash
@@ -28,7 +51,10 @@ python3 -m sisa allocate '$100.00' 1 1 1
 python3 -m unittest discover -s tests -v   # the Precision test suite
 ```
 
-No installation, no dependencies, nothing to configure. The worked
+No installation, no dependencies, nothing to configure. Run the
+commands from the repository root. A live overview page is at
+https://kibul100.github.io/sisa-penny-perfect/ and the source is at
+https://github.com/kibul100/sisa-penny-perfect . The worked
 example (three people, a shared platter, a loyalty credit, 10%
 discount, 8.875% tax, 15% pre-tax tip) prints:
 
@@ -42,19 +68,21 @@ TOTAL     $73.50    -$7.35  $5.87  $9.92  $81.94
 
 Every column adds up. That is the product.
 
-A static demo page with this output lives in `docs/index.html`
-(serve the repo with GitHub Pages, or just open the file).
+A demo page with this output and two small interactive explorers
+lives in `docs/index.html` (GitHub Pages, or just open the file).
+A second worked example, `examples/bill-jpy.json`, shows a
+zero-decimal currency with a fixed-amount tip.
 
 ## Library use
 
 ```python
 from sisa import Money, allocate, parse_money, split_bill
 
-parse_money("1,23,456.78 INR")        # Money(12345678, 'INR') Indian grouping
-parse_money("1 234,56 EUR")           # Money(123456, 'EUR')
-parse_money("(12.34)")                # Money(-1234, 'USD') accounting negative
+parse_money("1,23,456.78 INR")        # Money(minor=12345678, currency='INR')
+parse_money("1 234,56 EUR")           # Money(minor=123456, currency='EUR')
+parse_money("(12.34)")                # Money(minor=-1234, currency='USD')
 parse_money("1.200")                  # raises AmbiguousAmountError
-parse_money("1.200", decimal_separator=".")   # Money(120, 'USD')
+parse_money("1.200", decimal_separator=".")   # Money(minor=120, currency='USD')
 
 allocate(100, [1, 1, 1])              # [34, 33, 33]
 allocate(-100, [1, 1, 1])             # [-34, -33, -33]  (symmetric)
@@ -69,9 +97,56 @@ result = split_bill({
 result["grand_total"]                 # {'minor': ..., 'formatted': ...}
 ```
 
+## API
+
+| Function | Signature | Notes |
+| --- | --- | --- |
+| `parse_money` | `(text, currency=None, *, decimal_separator=None) -> Money` | Strict grammar below; raises `AmbiguousAmountError` instead of guessing |
+| `format_money` | `(money) -> str` | Canonical form; always re-parses to the same value within the parser's size caps |
+| `Money` | `Money(minor: int, currency="USD")` | `+`, `-`, unary `-`, ordering; mixing currencies raises; codes are case-insensitive on input |
+| `allocate` | `(total: int, weights) -> list[int]` | Weights: int, decimal string, `Decimal`, `Fraction`; floats/bools refused |
+| `allocate_money` | `(total: Money, weights) -> list[Money]` | Currency-preserving `allocate` |
+| `split_bill` | `(bill: dict) -> dict` | Schema below; JSON-serialisable result |
+| `CURRENCIES` | `dict[str, tuple[int, str]]` | Code → (minor-unit exponent, symbol) |
+
+All input-driven failures raise `SisaError` subclasses
+(`ParseError`, `AmbiguousAmountError`, `AllocationError`,
+`BillError`) with the offending field named. The CLI turns them into
+`error: ...` on stderr with exit code 2 and no traceback. Installed
+as a package it also provides a `sisa` console command; from a clean
+checkout `python3 -m sisa` is equivalent.
+
+### Bill schema
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `currency` | string, default `"USD"` | One of the 14 known ISO codes |
+| `participants` | list of unique names | Required, non-empty |
+| `items[]` | objects | `name`, `price` (string amount, or int minor units), optional `qty`, and either `assignees` (names, equal shares) or `weights` (name → weight); default assignees = everyone |
+| `discount` | `{"amount": ...}` or `{"rate": "10%"}` | At most the subtotal |
+| `tax_rate` | percentage string | Applied to the post-discount total |
+| `tip` | `{"amount": ...}` or `{"rate": "15%", "basis": "pre_tax" \| "post_tax"}` | Distributed by consumption |
+| `rounding` | mode name, default `"half_even"` | Table below |
+
+Unknown fields anywhere are errors. The result carries per-item
+`shares`, per-person `subtotal/discount/tax/tip/total` in integer
+minor units plus a formatted total, and layer totals as
+`{"minor": ..., "formatted": ...}`.
+
+### Rounding modes
+
+| Mode | Rule | `52.5` | `-2.5` |
+| --- | --- | --- | --- |
+| `half_even` (default) | ties to even | 52 | -2 |
+| `half_up` | ties away from zero | 53 | -3 |
+| `down` | toward zero | 52 | -2 |
+| `up` | away from zero | 53 | -3 |
+| `floor` | toward −∞ | 52 | -3 |
+| `ceiling` | toward +∞ | 53 | -2 |
+
 ## How it works
 
-Three small modules, one idea each:
+Four small modules, one idea each:
 
 | Module | Responsibility |
 | --- | --- |
@@ -121,9 +196,48 @@ awkward cases like BHD 1.234 and ¥1,000, where grouping is dropped or
 forced so the canonical form is never ambiguous. The test suite checks
 the round-trip for every currency.
 
+### Currencies and canonical form
+
+Input grouping is liberal (Western, European, space/NBSP, Swiss and
+Indian forms are accepted for any currency); output is one canonical
+form per currency, chosen so it always re-parses to the same value.
+Canonical output is therefore *not* locale formatting: `Rp1.234,56`
+parses, and formats back as `Rp1,234.56`. Shared symbols are named
+by code on output (`AUD 1,234.56`, never an ambiguous `$`).
+
+| Code | Minor digits | Symbol in | Canonical example | Ambiguity trigger |
+| --- | --- | --- | --- | --- |
+| USD, EUR, GBP, CHF, AUD, CAD, SGD, CNY, INR, IDR | 2 | `$ € £ CHF $ $ $ ¥ ₹ Rp` | `$1,234,567.89` | `1.200` (1.20 or 1200) |
+| JPY, KRW | 0 | `¥ ₩` | `¥1,234,567` | `¥1,000` (1 or 1000) |
+| BHD, KWD | 3 | `BHD KWD` | `BHD 123,456.789` | `1.234 BHD` (1.234 or 1234) |
+
+Leading zeros do not disambiguate: `0.200` and `0.001 BHD` are
+refused for the same reason `1.200` is. Small BHD/KWD amounts format
+zero-padded (`BHD 0001.234`) so the canonical form is never the
+ambiguous one and never misreads as a grouped integer.
+
+### Exactness guarantees
+
+| Guarantee | Where it is proven |
+| --- | --- |
+| `sum(allocate(t, w)) == t`, negative totals included | property sweep, 2,000 seeded cases |
+| Every share within one minor unit of its exact rational quota | same sweep, quota recomputed with `Fraction` |
+| Zero weight receives exactly zero, tax/tip layers included | named tests + sweeps |
+| `allocate(-t, w) == [-x for x in allocate(t, w)]` | named test + sweep |
+| Every bill layer sums exactly; per-person totals sum to the grand total | 500 seeded random bills |
+| `parse_money(format_money(m)) == m` for every currency | round-trip sweep incl. BHD/JPY awkward cases |
+| Hostile strings raise `SisaError`, never crash | 5,000-string seeded parser fuzz |
+| Deterministic tie-breaks (larger weight, then lower index) | named tie tests |
+
+For a signed layer (a refund line inside a positive bill) the quota
+is the same formula with signed weights, so a refund attracts a
+proportional tax credit. When the taxable layer nets to exactly
+zero, a fixed tip follows positive consumption instead of splitting
+equally over people who ate nothing.
+
 ## Edge cases, named and covered
 
-The suite is 55 tests (`python3 -m unittest discover -s tests -v`),
+The suite is 71 tests (`python3 -m unittest discover -s tests -v`),
 including seeded property sweeps: 2,000 random allocations, 1,000
 signed allocations and 500 random bills, each asserting the sum and
 within-one-unit invariants. Highlights:
@@ -156,6 +270,13 @@ within-one-unit invariants. Highlights:
   minor units.
 - One tax rate and one tip per bill; per-item tax classes are out of
   scope for this entry.
+- Hostile magnitudes are refused, not computed: rates above 1000%,
+  weights beyond ~40 digits, and bills over 1,000,000
+  participant×item cells raise instead of burning CPU. Exact
+  arithmetic on absurd inputs is a denial of service, not precision.
+- A near-zero taxable total with a large fixed tip produces large
+  offsetting per-person shares (the exact proportional quota); the
+  columns still sum, but read such a bill before paying it.
 
 ## AI tools disclosure
 
@@ -164,8 +285,10 @@ AI tools were used, as the rules allow: an AI coding assistant
 window under the entrant's direction, and the design decisions above
 — exact rational quotas, ambiguity refusal, float refusal, layered
 exact distribution — were specified and reviewed by the entrant.
-Every claim in this README is backed by a test in `tests/`.
+The behavioural claims in this README are backed by tests in
+`tests/`; the worked-example table is a golden test, so the README,
+demo page and CLI output cannot drift apart silently.
 
 ## Licence
 
-MIT. You keep all rights to your code; so do we.
+MIT.

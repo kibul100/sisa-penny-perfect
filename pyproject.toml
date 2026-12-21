@@ -10,6 +10,12 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = []
+authors = [{ name = "Saefudin" }]
+keywords = ["money", "bill-splitting", "exact-arithmetic", "parser"]
+
+[project.urls]
+Homepage = "https://github.com/kibul100/sisa-penny-perfect"
+Demo = "https://kibul100.github.io/sisa-penny-perfect/"
 
 [project.scripts]
 sisa = "sisa.cli:main"
